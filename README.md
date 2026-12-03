@@ -318,7 +318,7 @@ the money total in SQL Server equals the lakehouse total to the cent (2,372,084,
 1. **Silver in slices.** The first version processed all 82 million rows at once and the Docker engine crashed from memory pressure.
    Processing one ingestion slice at a time keeps memory flat and makes the job resumable: the watermark moves after every slice.
 2. **Aggregates for the dashboard.** Power BI does not scan 83 million rows. Time of the same question on the fact versus the aggregate:
-   see [`docs/performance_queries.md`](docs/performance_queries.md).
+   see [`docs/performance_full_run.txt`](docs/performance_full_run.txt).
 3. **Columnstore, a 128-bit `trip_key` and no primary key on the fact** keep the table small and the load fast.
 4. **Local first, cloud later.** All work ran locally to avoid cloud cost. Switching to Azure only needs new values in `.env`.
 
@@ -378,12 +378,9 @@ break: Gate 1 treats it as optional, Delta writes use `mergeSchema`, and Silver 
 |---|---|
 | [`docs/decisions.md`](docs/decisions.md) | Design decisions (ADRs): why each tool, which alternatives |
 | [`docs/erd_star_schema.md`](docs/erd_star_schema.md) | Star schema diagram |
-| `docs/data_dictionary_and_quality_rules` | Every source column, its meaning, limits, rules and the quarantine decisions |
-| `docs/serving_layer_and_gold_model` | Business questions, tables, columns, measures and caveats of the serving layer |
-| `docs/tool_usage_log` | Where each tool was used and why |
 | [`docs/performance_queries.md`](docs/performance_queries.md) | Query timing: fact versus aggregate |
 | [`docs/demo_script.md`](docs/demo_script.md) | Demo flow and answers to likely questions |
-| `docs/performance_full_run.txt` | Timing of each step of `run_pipeline.ps1` |
+| [`docs/performance_full_run.txt`](docs/performance_full_run.txt) | Timing of each step of `run_pipeline.ps1` |
 
 ## 18. Repository structure
 
