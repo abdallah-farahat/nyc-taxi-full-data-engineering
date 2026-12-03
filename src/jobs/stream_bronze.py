@@ -21,7 +21,9 @@ import os
 import time
 
 import yaml
+from confluent_kafka import Consumer, TopicPartition
 from delta import configure_spark_with_delta_pip
+from delta.tables import DeltaTable
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
@@ -62,6 +64,57 @@ def build_spark():
     ).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark
+
+
+def kafka_count(topic):
+    """Count messages currently stored in a Kafka topic."""
+    consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP, "group.id": "stream-preflight"})
+    try:
+        partitions = consumer.list_topics(topic, timeout=15).topics[topic].partitions
+        total = 0
+        for partition in partitions:
+            low, high = consumer.get_watermark_offsets(
+                TopicPartition(topic, partition), timeout=15
+            )
+            total += high - low
+        return total
+    finally:
+        consumer.close()
+
+
+def should_process_stream(processed_rows, kafka_rows, checkpoint_ready, once):
+    """Prevent replaying already-written Kafka messages when a checkpoint is missing."""
+    if processed_rows > kafka_rows:
+        raise RuntimeError(
+            f"Bronze already has {processed_rows:,} stream rows, but Kafka has only "
+            f"{kafka_rows:,} messages. Reconcile the existing stream data before continuing."
+        )
+    if once and processed_rows == kafka_rows:
+        return False
+    if processed_rows > 0 and not checkpoint_ready:
+        raise RuntimeError(
+            "Bronze contains stream rows but its Kafka checkpoint is missing or empty. "
+            "Refusing to replay from earliest and create duplicates."
+        )
+    return True
+
+
+def processed_stream_rows(spark, taxi_type, source):
+    """Count valid and quarantined stream messages already written for a taxi type."""
+    source_file = f"stream_{taxi_type}_{STREAM_MONTH}"
+    table_path = f"{BRONZE_PATH}/{source['table']}"
+    bronze_rows = (spark.read.format("delta").load(table_path)
+                   .filter(F.col("source_file") == source_file).count())
+    quarantine_rows = 0
+    if DeltaTable.isDeltaTable(spark, QUARANTINE_PATH):
+        quarantine_rows = (spark.read.format("delta").load(QUARANTINE_PATH)
+                           .filter(F.col("source_file") == source_file).count())
+    return bronze_rows + quarantine_rows
+
+
+def checkpoint_ready(taxi_type):
+    offsets = f"{CHECKPOINT_ROOT}/bronze_stream_{taxi_type}/offsets"
+    return os.path.isdir(offsets) and bool(os.listdir(offsets))
 
 
 def make_batch_handler(spark, run_id, taxi_type, source, schema):
@@ -142,31 +195,45 @@ def main(once):
              run_id, once, WRITER_VERSION)
 
     queries = []
-    for taxi_type, source in config["sources"].items():
-        table_path = f"{BRONZE_PATH}/{source['table']}"
-        # The message schema = the Bronze table schema without our 3 metadata columns
-        full_schema = spark.read.format("delta").load(table_path).schema
-        schema = StructType([f for f in full_schema.fields if f.name not in METADATA_COLUMNS])
-
-        stream = (spark.readStream.format("kafka")
-                  .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
-                  .option("subscribe", f"taxi.{taxi_type}.trips")
-                  .option("startingOffsets", "earliest")
-                  .option("maxOffsetsPerTrigger", MAX_OFFSETS)
-                  .option("failOnDataLoss", "false")
-                  .load())
-
-        # availableNow = process everything that is in Kafka, then stop
-        trigger = {"availableNow": True} if once else {"processingTime": "5 seconds"}
-        queries.append(
-            stream.writeStream
-            .foreachBatch(make_batch_handler(spark, run_id, taxi_type, source, schema))
-            # The checkpoint remembers which Kafka offsets are done (no re-reading)
-            .option("checkpointLocation", f"{CHECKPOINT_ROOT}/bronze_stream_{taxi_type}")
-            .trigger(**trigger)
-            .start())
-
     try:
+        stream_plans = []
+        for taxi_type, source in config["sources"].items():
+            topic = f"taxi.{taxi_type}.trips"
+            processed = processed_stream_rows(spark, taxi_type, source)
+            available = kafka_count(topic)
+            should_process = should_process_stream(
+                processed, available, checkpoint_ready(taxi_type), once
+            )
+            if not should_process:
+                log.info("event=stream_skipped topic=%s processed=%d available=%d",
+                         topic, processed, available)
+                continue
+            stream_plans.append((taxi_type, source, topic))
+
+        for taxi_type, source, topic in stream_plans:
+            table_path = f"{BRONZE_PATH}/{source['table']}"
+            # The message schema = the Bronze table schema without our 3 metadata columns
+            full_schema = spark.read.format("delta").load(table_path).schema
+            schema = StructType([f for f in full_schema.fields if f.name not in METADATA_COLUMNS])
+
+            stream = (spark.readStream.format("kafka")
+                      .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
+                      .option("subscribe", topic)
+                      .option("startingOffsets", "earliest")
+                      .option("maxOffsetsPerTrigger", MAX_OFFSETS)
+                      .option("failOnDataLoss", "false")
+                      .load())
+
+            # availableNow = process everything that is in Kafka, then stop
+            trigger = {"availableNow": True} if once else {"processingTime": "5 seconds"}
+            queries.append(
+                stream.writeStream
+                .foreachBatch(make_batch_handler(spark, run_id, taxi_type, source, schema))
+                # The checkpoint remembers which Kafka offsets are done (no re-reading)
+                .option("checkpointLocation", f"{CHECKPOINT_ROOT}/bronze_stream_{taxi_type}")
+                .trigger(**trigger)
+                .start())
+
         for query in queries:
             query.awaitTermination()
         audit.finish_run(run_id, "SUCCESS")
