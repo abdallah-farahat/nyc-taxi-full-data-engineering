@@ -5,7 +5,8 @@ nyc_taxi_pipeline : the whole pipeline, source to dashboard, in one run
   check_services -> bronze_batch -> producer -> stream_bronze -> silver -> gold
   -> sync_dims_and_aggregates -> sync_fact -> dbt_run -> dbt_test -> verify_all -> notify_success
 
-Every task: 2 retries (2 minutes apart), a 3-hour timeout, a Telegram alert when it fails.
+Most tasks: 2 retries (2 minutes apart), a 3-hour timeout, and a Telegram alert on failure.
+The stream and verification tasks do not retry automatically.
 Nothing is manual: every layer loads only new data, so a re-run is safe.
 
 telegram_alert_test : one task that always fails (to show the failure alert in the demo).
@@ -81,7 +82,8 @@ with DAG(
     bronze_batch = BashOperator(task_id="bronze_batch", bash_command=f"{PY} src/jobs/bronze_batch.py")
     producer = BashOperator(task_id="producer_api_to_kafka", bash_command=f"{PY} src/streaming/producer.py")
     stream_bronze = BashOperator(task_id="stream_into_bronze",
-                                 bash_command=f"{PY} src/jobs/stream_bronze.py --once")
+                                 bash_command=f"{PY} src/jobs/stream_bronze.py --once",
+                                 retries=0)
     silver = BashOperator(task_id="silver_gate2", bash_command=f"{PY} src/jobs/silver_batch.py")
     gold = BashOperator(task_id="gold_gate3", bash_command=f"{PY} src/jobs/gold_batch.py")
     sync_small = BashOperator(task_id="sync_dims_and_aggregates",
@@ -90,7 +92,8 @@ with DAG(
     dbt_run = BashOperator(task_id="dbt_run", bash_command=f"{DBT} run --profiles-dir .")
     dbt_test = BashOperator(task_id="dbt_test",
                             bash_command=f"{DBT} test --profiles-dir . --exclude source:gold.fact_trips")
-    verify = BashOperator(task_id="verify_all", bash_command=f"{PY} src/jobs/verify_all.py")
+    verify = BashOperator(task_id="verify_all", bash_command=f"{PY} src/jobs/verify_all.py",
+                          retries=0)
     success = PythonOperator(task_id="notify_success", python_callable=notify_success)
 
     (check_services >> bronze_batch >> producer >> stream_bronze >> silver >> gold

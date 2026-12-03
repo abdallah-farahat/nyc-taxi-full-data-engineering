@@ -22,7 +22,7 @@ jobs:
           cache: pip
 
       - name: Install dependencies (same versions as the Docker image)
-        run: pip install pyspark==3.5.3 delta-spark==3.2.1 pyyaml "pymssql>=2.3,<3" pytest
+        run: pip install pyspark==3.5.3 delta-spark==3.2.1 pyyaml "pymssql>=2.3,<3" pytest confluent-kafka
 
       - name: Run unit tests
         run: python -m pytest tests -v
