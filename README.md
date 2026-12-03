@@ -14,7 +14,7 @@
 <img src="https://img.shields.io/badge/Airflow-2.11-FFC400?style=for-the-badge&logo=apacheairflow&logoColor=0B1B3A&labelColor=0B1B3A" alt="Airflow">
 <img src="https://img.shields.io/badge/Docker-Compose-FFC400?style=for-the-badge&logo=docker&logoColor=0B1B3A&labelColor=0B1B3A" alt="Docker">
 <img src="https://img.shields.io/badge/Power%20BI-dashboard-FFC400?style=for-the-badge&logo=powerbi&logoColor=0B1B3A&labelColor=0B1B3A" alt="Power BI">
-<img src="https://img.shields.io/badge/pytest-21%20passed-FFC400?style=for-the-badge&logo=pytest&logoColor=0B1B3A&labelColor=0B1B3A" alt="pytest">
+<img src="https://img.shields.io/badge/pytest-26%20passed-FFC400?style=for-the-badge&logo=pytest&logoColor=0B1B3A&labelColor=0B1B3A" alt="pytest">
 
 <br><br>
 
@@ -145,7 +145,7 @@ The full reasoning, with the alternatives we compared, is in [`docs/decisions.md
 | Dashboard | **Power BI** | Reads the dbt marts |
 | Exploration | **PyArrow, DuckDB** | Fast profiling of 83 million rows without a cluster |
 | Infrastructure | **Docker Compose** | One image for all jobs |
-| Code quality | **pytest**, **GitHub Actions** | 21 unit tests run on every push |
+| Code quality | **pytest**, **GitHub Actions** | 26 unit tests run on every push |
 
 <img src="docs/images/divider.svg" width="100%" alt="">
 
@@ -195,7 +195,7 @@ Diagram: [`docs/erd_star_schema.md`](docs/erd_star_schema.md). Every table and c
 
 * **Airflow DAG `nyc_taxi_pipeline`**: 12 tasks in a line: `check_services`, `bronze_batch`, `producer_api_to_kafka`,
   `stream_into_bronze`, `silver_gate2`, `gold_gate3`, `sync_dims_and_aggregates`, `sync_fact`, `dbt_run`, `dbt_test`,
-  `verify_all`, `notify_success`. Each task has 2 retries (2 minutes apart), a 3-hour timeout and a failure alert.
+  `verify_all`, `notify_success`. Most tasks have 2 retries (2 minutes apart), a 3-hour timeout and a failure alert. The stream and verification tasks do not retry automatically, because repeating a half-finished stream could write rows twice.
   No manual step is needed, and a re-run is safe because every layer loads only new data.
 * **Logging**: every job writes structured log lines (`event=... key=value`).
 * **Audit schema in SQL Server**: `audit.pipeline_runs` (one row per run), `audit.step_logs` (rows read, accepted, quarantined,
@@ -226,7 +226,6 @@ The columns, the definition of every measure and the data caveats are in the **S
 
 <br>
 
-<!-- Add one screenshot per page to docs/images and delete the rows you do not have. -->
 <table>
   <tr>
     <td width="50%"><img src="docs/images/dashboard_geographic.png" alt="Geographic insights"></td>
@@ -251,7 +250,7 @@ The columns, the definition of every measure and the data caveats are in the **S
 <a id="tests"></a>
 ## 9. Testing and CI
 
-* **pytest**: 21 unit tests for the transformation functions (unify, calculated columns, Gate 1, Gate 2, Gate 3, date dimension).
+* **pytest**: 26 unit tests for the transformation functions (unify, calculated columns, Gate 1, Gate 2, Gate 3, date dimension) and for the stream replay guard.
   Run: `docker compose run --rm spark sh -c "pip install -q pytest && python -m pytest tests -v"`.
 * **dbt test**: 28 data tests (unique, not null, relationships, accepted values, ranges). The 21 on the dimensions and
   aggregates run inside the DAG. The 7 on the 83-million-row fact are tagged `heavy` and run on demand.
@@ -312,6 +311,7 @@ the money total in SQL Server equals the lakehouse total to the cent (2,372,084,
 | Fact table to SQL Server | about 2.5 minutes per month, about 50 minutes in total |
 | SQL Server fact size | **3.65 GB** for 83 million rows (about 182 MB per month). The first month measured 615 MB before compression, so compressing after each month cut the size about **3.4 times** |
 | Airflow run with no new data (12 tasks) | about 5.5 minutes |
+| Run of `run_pipeline.ps1` (Bronze, Silver and Gold rebuilt) | about **71.5 minutes**, mostly Silver (32.6) and Gold (28.1) |
 
 **Optimizations and why**
 
@@ -337,7 +337,7 @@ break: Gate 1 treats it as optional, Delta writes use `mergeSchema`, and Silver 
 
 | Challenge | Solution |
 |---|---|
-| The producer sent 1.77 million trips twice (it resumed from a message count) | The producer now refuses to send into a partly filled topic and skips a complete one. Stream writes are idempotent (`txnAppId`, `txnVersion`) |
+| The producer sent 1.77 million trips twice (it resumed from a message count) | The producer now refuses to send into a partly filled topic and skips a complete one. Stream writes are idempotent (`txnAppId`, `txnVersion`). The stream job also checks first: if Bronze already holds stream rows but the Kafka checkpoint is missing, it stops instead of replaying from the start, so no duplicates can be created |
 | Docker crashed during a big Silver run | Slice-based processing and a smaller Spark footprint |
 | SQL Server ran out of disk space | Shrunk the log, compressed the columnstore after every month, set a memory limit |
 | 83 million rows did not fit comfortably | Columnstore, 128-bit `trip_key`, aggregates for the dashboard |
